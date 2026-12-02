@@ -23,30 +23,92 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Locate Project Root
+        id: locate
+        run: |
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+          PROJ_DIR=$(dirname "$PKG_PATH")
+          echo "proj_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+
       - name: Install dependencies
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: npm install
 
       - name: Add Android platform
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: |
+          rm -rf android
           npx cap add android
           npx cap sync android
 
-      - name: Apply Custom Laundry & Cafe Icon
+      - name: Add Bluetooth Permissions
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: |
-          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
-            mkdir -p android/app/src/main/res/$dir
-            cp resources/icon.png android/app/src/main/res/$dir/ic_launcher.png
-            cp resources/icon.png android/app/src/main/res/$dir/ic_launcher_round.png
+          python3 - << 'EOF'
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              xml = f.read()
+          perms = '''
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+          '''
+          if "BLUETOOTH_CONNECT" not in xml:
+              xml = xml.replace("<application", perms + "\n    <application", 1)
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(xml)
+          EOF
+
+      - name: Generate New Laundry & Cafe Icon and App Name
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
+        run: |
+          python3 - << 'EOF'
+          from PIL import Image, ImageDraw
+          img = Image.new('RGB', (512, 512), '#0f172a')
+          d = ImageDraw.Draw(img)
+          d.rounded_rectangle([24, 24, 488, 488], radius=96, fill='#0284c7')
+          d.polygon([(24, 460), (488, 190), (488, 488), (24, 488)], fill='#d97706')
+          d.ellipse([74, 80, 254, 260], fill='#ffffff')
+          d.ellipse([110, 116, 218, 224], fill='#0284c7')
+          d.chord([114, 120, 214, 220], start=0, end=180, fill='#38bdf8')
+          d.chord([245, 250, 425, 420], start=0, end=180, fill='#ffffff')
+          d.rectangle([245, 265, 425, 340], fill='#ffffff')
+          d.ellipse([245, 252, 425, 278], fill='#451a03', outline='#ffffff', width=5)
+          d.arc([395, 285, 450, 355], start=270, end=90, fill='#ffffff', width=14)
+          img.save('new_icon.png')
+          EOF
+          rm -f android/app/src/main/res/mipmap-anydpi*/ic_launcher.xml \
+                android/app/src/main/res/mipmap-anydpi*/ic_launcher_round.xml
+          for dir in android/app/src/main/res/mipmap-*; do
+            [ -d "$dir" ] || continue
+            cp new_icon.png "$dir/ic_launcher.png"
+            cp new_icon.png "$dir/ic_launcher_round.png"
+            cp new_icon.png "$dir/ic_launcher_foreground.png"
           done
+          python3 - << 'EOF'
+          import re
+          path = "android/app/src/main/res/values/strings.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              xml = f.read()
+          xml = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">POS Laundry &amp; Kafe</string>', xml)
+          xml = re.sub(r'<string name="title_activity_main">.*?</string>', '<string name="title_activity_main">POS Laundry &amp; Kafe</string>', xml)
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(xml)
+          EOF
 
       - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+          cd ..
+          cp android/app/build/outputs/apk/debug/app-debug.apk POS-Laundry-Kafe.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: POS-Laundry-Kafe-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.locate.outputs.proj_dir }}/POS-Laundry-Kafe.apk
