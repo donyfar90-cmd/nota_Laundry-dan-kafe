@@ -1,13 +1,12 @@
 {
   "name": "pos-laundry-kafe",
-  "version": "1.2.0",
-  "description": "POS Laundry dan Kafe Offline dengan Bluetooth Thermal Scan & Print, Web Nota Lokal & QRIS",
+  "version": "1.0.0",
+  "description": "POS Laundry dan Kafe Offline dengan Nota Web Lokal, QRIS & Thermal Print",
   "main": "www/index.html",
   "scripts": {
     "build": "echo 'Static web ready'"
   },
   "dependencies": {
-    "@capacitor-community/bluetooth-le": "^6.0.0",
     "@capacitor/android": "^6.1.0",
     "@capacitor/core": "^6.1.0"
   },
