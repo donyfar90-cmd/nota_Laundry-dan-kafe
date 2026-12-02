@@ -61,31 +61,18 @@ jobs:
               f.write(xml)
           EOF
 
-      - name: Generate New Laundry & Cafe Icon and App Name
+      - name: Apply Laundry & Cafe Icon and App Name
         working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: |
-          python3 - << 'EOF'
-          from PIL import Image, ImageDraw
-          img = Image.new('RGB', (512, 512), '#0f172a')
-          d = ImageDraw.Draw(img)
-          d.rounded_rectangle([24, 24, 488, 488], radius=96, fill='#0284c7')
-          d.polygon([(24, 460), (488, 190), (488, 488), (24, 488)], fill='#d97706')
-          d.ellipse([74, 80, 254, 260], fill='#ffffff')
-          d.ellipse([110, 116, 218, 224], fill='#0284c7')
-          d.chord([114, 120, 214, 220], start=0, end=180, fill='#38bdf8')
-          d.chord([245, 250, 425, 420], start=0, end=180, fill='#ffffff')
-          d.rectangle([245, 265, 425, 340], fill='#ffffff')
-          d.ellipse([245, 252, 425, 278], fill='#451a03', outline='#ffffff', width=5)
-          d.arc([395, 285, 450, 355], start=270, end=90, fill='#ffffff', width=14)
-          img.save('new_icon.png')
-          EOF
-          rm -f android/app/src/main/res/mipmap-anydpi*/ic_launcher.xml \
-                android/app/src/main/res/mipmap-anydpi*/ic_launcher_round.xml
+          ICON_FILE=$(find . -maxdepth 3 -name "icon.png" | head -n 1)
+          rm -rf android/app/src/main/res/mipmap-anydpi*
           for dir in android/app/src/main/res/mipmap-*; do
             [ -d "$dir" ] || continue
-            cp new_icon.png "$dir/ic_launcher.png"
-            cp new_icon.png "$dir/ic_launcher_round.png"
-            cp new_icon.png "$dir/ic_launcher_foreground.png"
+            if [ -n "$ICON_FILE" ]; then
+              cp "$ICON_FILE" "$dir/ic_launcher.png"
+              cp "$ICON_FILE" "$dir/ic_launcher_round.png"
+              cp "$ICON_FILE" "$dir/ic_launcher_foreground.png"
+            fi
           done
           python3 - << 'EOF'
           import re
