@@ -54,26 +54,32 @@ jobs:
               f.write(xml)
           EOF
 
-      - name: Apply Custom Laundry & Cafe Icon and App Name
-        run: |
-          rm -f android/app/src/main/res/mipmap-anydpi*/ic_launcher.xml \
-                android/app/src/main/res/mipmap-anydpi*/ic_launcher_round.xml
-          for dir in android/app/src/main/res/mipmap-*; do
-            [ -d "$dir" ] || continue
-            cp resources/icon.png "$dir/ic_launcher.png"
-            cp resources/icon.png "$dir/ic_launcher_round.png"
-            cp resources/icon.png "$dir/ic_launcher_foreground.png"
-          done
-          python3 - << 'EOF'
-          import re
-          path = "android/app/src/main/res/values/strings.xml"
-          with open(path, "r", encoding="utf-8") as f:
-              xml = f.read()
-          xml = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">POS Laundry &amp; Kafe</string>', xml)
-          xml = re.sub(r'<string name="title_activity_main">.*?</string>', '<string name="title_activity_main">POS Laundry &amp; Kafe</string>', xml)
-          with open(path, "w", encoding="utf-8") as f:
-              f.write(xml)
-          EOF
+            - name: Apply Custom Laundry & Cafe Icon and App Name
+              run: |
+              ANDROID_RES=$(find . -path "*/android/app/src/main/res" -maxdepth 6 | head -n 1)
+              ICON_SRC=$(find . -name "icon.png" -path "*resources*" | head -n 1)
+              echo "Using ANDROID_RES=$ANDROID_RES and ICON_SRC=$ICON_SRC"
+              rm -f "$ANDROID_RES"/mipmap-anydpi*/ic_launcher.xml \
+                "$ANDROID_RES"/mipmap-anydpi*/ic_launcher_round.xml
+              for dir in "$ANDROID_RES"/mipmap-*; do
+             [ -d "$dir" ] || continue
+             [ -n "$ICON_SRC" ] && cp "$ICON_SRC" "$dir/ic_launcher.png"
+             [ -n "$ICON_SRC" ] && cp "$ICON_SRC" "$dir/ic_launcher_round.png"
+             [ -n "$ICON_SRC" ] && cp "$ICON_SRC" "$dir/ic_launcher_foreground.png"
+             done
+             STRINGS_XML=$(find . -path "*/android/app/src/main/res/values/strings.xml" -maxdepth 8 | head -n 1)
+             if [ -n "$STRINGS_XML" ]; then
+            python3 - << EOF
+            import re
+            path = "$STRINGS_XML"
+            with open(path, "r", encoding="utf-8") as f:
+             xml = f.read()
+            xml = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">POS Laundry &amp; Kafe</string>', xml)
+            xml = re.sub(r'<string name="title_activity_main">.*?</string>', '<string name="title_activity_main">POS Laundry &amp; Kafe</string>', xml)
+            with open(path, "w", encoding="utf-8") as f:
+               f.write(xml)
+                 EOF
+                      fi
 
       - name: Build Debug APK
         run: |
