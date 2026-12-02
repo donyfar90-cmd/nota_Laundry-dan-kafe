@@ -268,6 +268,16 @@
 
     <section id="tab-settings" class="section">
       <div class="card" style="margin-top:0;">
+        <div class="card-title">🖨️ Koneksi Printer Bluetooth</div>
+        <p id="btStatusLabel" style="font-size:12px;color:var(--muted);margin-bottom:8px;">Status: Belum terhubung</p>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <button class="btn btn-primary" style="margin-top:0;" onclick="scanAndConnectBt()">🔍 Scan Printer BT</button>
+          <button class="btn btn-outline" style="margin-top:0;" onclick="testPrintBt()">🧾 Tes Print BT</button>
+        </div>
+        <div id="btListContainer" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
         <div class="card-title">Pengaturan Identitas & Judul Aplikasi</div>
         <label style="font-size:12px;font-weight:700;">Judul Utama Aplikasi / Nama Toko</label>
         <input type="text" id="setTitle" placeholder="Contoh: Wash & Brew Laundry Kafe" />
@@ -356,6 +366,140 @@
     let currentFilter = "ALL";
     let activeNota = null;
 
+    let btDevices = [];
+    let btConn = null;
+
+    function getBle() {
+      return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.BluetoothLe)
+        ? window.Capacitor.Plugins.BluetoothLe
+        : null;
+    }
+
+    async function scanAndConnectBt() {
+      const statusEl = document.getElementById("btStatusLabel");
+      const listEl = document.getElementById("btListContainer");
+      const ble = getBle();
+
+      if (ble) {
+        try {
+          statusEl.innerText = "Status: Memindai printer Bluetooth aktif...";
+          btDevices = [];
+          listEl.innerHTML = "";
+          await ble.initialize({ androidNeverForLocation: true });
+          await ble.requestLEScan({ allowDuplicates: false }, function(res) {
+            const dev = res.device;
+            if (!dev || !dev.deviceId) return;
+            const label = dev.name || res.localName || ("Printer BT " + dev.deviceId.slice(-5));
+            if (!btDevices.some(function(d) { return d.id === dev.deviceId; })) {
+              btDevices.push({ id: dev.deviceId, name: label });
+              listEl.innerHTML = btDevices.map(function(d, idx) {
+                return '<div class="cart-row"><span style="font-size:13px;font-weight:700;">' + d.name + '</span><button class="btn btn-primary" style="width:auto;padding:6px 12px;font-size:12px;margin:0;" onclick="connectBtIndex(' + idx + ')">Sambungkan</button></div>';
+              }).join("");
+            }
+          });
+          setTimeout(async function() {
+            try { await ble.stopLEScan(); } catch (e) {}
+            statusEl.innerText = btDevices.length ? ("Ditemukan " + btDevices.length + " perangkat") : "Tidak ada printer BLE ditemukan";
+          }, 5000);
+          return;
+        } catch (e) {
+          statusEl.innerText = "Error BLE: " + e.message;
+        }
+      }
+
+      if (navigator.bluetooth) {
+        try {
+          const dev = await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: ["000018f0-0000-1000-8000-00805f9b34fb", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "0000ffe0-0000-1000-8000-00805f9b34fb"]
+          });
+          const server = await dev.gatt.connect();
+          const services = await server.getPrimaryServices();
+          for (let i = 0; i < services.length; i++) {
+            const chars = await services[i].getCharacteristics();
+            for (let j = 0; j < chars.length; j++) {
+              if (chars[j].properties.write || chars[j].properties.writeWithoutResponse) {
+                btConn = { type: "web", name: dev.name || "Bluetooth Printer", char: chars[j] };
+                statusEl.innerText = "Status: Terhubung ke " + btConn.name;
+                return;
+              }
+            }
+          }
+        } catch (e) {
+          statusEl.innerText = "Gagal sambung BT: " + e.message;
+        }
+      } else {
+        alert("Plugin Bluetooth belum aktif. Gunakan Print Thermal sistem/RawBT.");
+      }
+    }
+
+    async function connectBtIndex(idx) {
+      const ble = getBle();
+      const target = btDevices[idx];
+      if (!ble || !target) return;
+      const statusEl = document.getElementById("btStatusLabel");
+      try {
+        statusEl.innerText = "Menyambungkan ke " + target.name + "...";
+        await ble.connect({ deviceId: target.id });
+        const res = await ble.getServices({ deviceId: target.id });
+        const svcs = res.services || [];
+        for (let i = 0; i < svcs.length; i++) {
+          const chars = svcs[i].characteristics || [];
+          for (let j = 0; j < chars.length; j++) {
+            if (chars[j].properties && (chars[j].properties.write || chars[j].properties.writeWithoutResponse)) {
+              btConn = { type: "cap", deviceId: target.id, name: target.name, svc: svcs[i].uuid, char: chars[j].uuid };
+              statusEl.innerText = "Status: Terhubung ke " + target.name;
+              alert("Printer " + target.name + " terhubung!");
+              return;
+            }
+          }
+        }
+        alert("Karakteristik cetak tidak ditemukan pada perangkat ini.");
+      } catch (e) {
+        statusEl.innerText = "Gagal sambung: " + e.message;
+        alert("Gagal sambung: " + e.message);
+      }
+    }
+
+    async function writeEscPosText(text) {
+      if (!btConn) return false;
+      const enc = new TextEncoder();
+      const init = new Uint8Array([0x1B, 0x40]);
+      const feed = new Uint8Array([0x0A, 0x0A, 0x0A]);
+      const body = enc.encode(text);
+      const data = new Uint8Array(init.length + body.length + feed.length);
+      data.set(init, 0);
+      data.set(body, init.length);
+      data.set(feed, init.length + body.length);
+
+      const ble = getBle();
+      const CHUNK = 100;
+      for (let i = 0; i < data.length; i += CHUNK) {
+        const part = data.slice(i, i + CHUNK);
+        if (btConn.type === "cap" && ble) {
+          await ble.write({
+            deviceId: btConn.deviceId,
+            service: btConn.svc,
+            characteristic: btConn.char,
+            value: new DataView(part.buffer)
+          });
+        } else if (btConn.type === "web") {
+          if (btConn.char.properties.writeWithoutResponse) {
+            await btConn.char.writeValueWithoutResponse(part);
+          } else {
+            await btConn.char.writeValue(part);
+          }
+        }
+        await new Promise(function(r) { setTimeout(r, 30); });
+      }
+      return true;
+    }
+
+    async function testPrintBt() {
+      const ok = await writeEscPosText(settings.title + "\nTES PRINT BLUETOOTH OK\n------------------------\n");
+      if (!ok) alert("Printer Bluetooth belum terhubung. Klik 'Scan Printer BT' dulu.");
+    }
+
     function formatRp(num) {
       return "Rp " + Number(num || 0).toLocaleString("id-ID");
     }
@@ -364,7 +508,7 @@
       document.title = settings.title;
       document.getElementById("headerTitle").innerText = settings.title;
       document.getElementById("headerSubtitle").innerText = settings.subtitle;
-      const initials = settings.title.split(" ").map(w => w[0]).join("").substring(0, 2).toUpperCase() || "LK";
+      const initials = settings.title.split(" ").map(function(w) { return w[0]; }).join("").substring(0, 2).toUpperCase() || "LK";
       document.getElementById("headerLogo").innerText = initials;
 
       document.getElementById("setTitle").value = settings.title;
@@ -374,7 +518,7 @@
       document.getElementById("setFooter").value = settings.footer;
 
       if (settings.qrisImage) {
-        document.getElementById("qrisPreviewBox").innerHTML = `<img src="${settings.qrisImage}" style="max-width:160px;border-radius:8px;border:1px solid #cbd5e1;" />`;
+        document.getElementById("qrisPreviewBox").innerHTML = '<img src="' + settings.qrisImage + '" style="max-width:160px;border-radius:8px;border:1px solid #cbd5e1;" />';
       }
     }
 
@@ -384,7 +528,7 @@
       const reader = new FileReader();
       reader.onload = function(ev) {
         settings.qrisImage = ev.target.result;
-        document.getElementById("qrisPreviewBox").innerHTML = `<img src="${settings.qrisImage}" style="max-width:160px;border-radius:8px;" />`;
+        document.getElementById("qrisPreviewBox").innerHTML = '<img src="' + settings.qrisImage + '" style="max-width:160px;border-radius:8px;" />';
       };
       reader.readAsDataURL(file);
     }
@@ -401,10 +545,10 @@
     }
 
     function switchTab(tabName) {
-      document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-      document.querySelector(`.tab[data-tab="${tabName}"]`).classList.add("active");
-      document.querySelectorAll(".section").forEach(s => s.classList.remove("active"));
-      document.getElementById(`tab-${tabName}`).classList.add("active");
+      document.querySelectorAll(".tab").forEach(function(t) { t.classList.remove("active"); });
+      document.querySelector('.tab[data-tab="' + tabName + '"]').classList.add("active");
+      document.querySelectorAll(".section").forEach(function(s) { s.classList.remove("active"); });
+      document.getElementById("tab-" + tabName).classList.add("active");
       if (tabName === "antrian") renderOrders();
       if (tabName === "produk") renderManageProducts();
     }
@@ -419,38 +563,34 @@
 
     function renderCatalog() {
       const q = document.getElementById("searchItem").value.toLowerCase();
-      const filtered = products.filter(p => {
+      const filtered = products.filter(function(p) {
         const matchCat = currentFilter === "ALL" || p.cat === currentFilter;
         const matchQ = p.name.toLowerCase().includes(q);
         return matchCat && matchQ;
       });
 
-      document.getElementById("catalogGrid").innerHTML = filtered.map(p => `
-        <div class="item-card ${p.cat === 'CAFE' ? 'cafe-item' : ''}" onclick="addToCart(${p.id})">
-          <span class="badge ${p.cat === 'CAFE' ? 'cafe' : 'laundry'}">${p.cat === 'CAFE' ? '☕ Kafe' : '🧺 Laundry'}</span>
-          <div class="item-name">${p.name}</div>
-          <div class="item-price">${formatRp(p.price)} / ${p.unit}</div>
-        </div>
-      `).join("");
+      document.getElementById("catalogGrid").innerHTML = filtered.map(function(p) {
+        return '<div class="item-card ' + (p.cat === 'CAFE' ? 'cafe-item' : '') + '" onclick="addToCart(' + p.id + ')"><span class="badge ' + (p.cat === 'CAFE' ? 'cafe' : 'laundry') + '">' + (p.cat === 'CAFE' ? '☕ Kafe' : '🧺 Laundry') + '</span><div class="item-name">' + p.name + '</div><div class="item-price">' + formatRp(p.price) + ' / ' + p.unit + '</div></div>';
+      }).join("");
     }
 
     function addToCart(id) {
-      const prod = products.find(p => p.id === id);
-      const existing = cart.find(c => c.id === id);
+      const prod = products.find(function(p) { return p.id === id; });
+      const existing = cart.find(function(c) { return c.id === id; });
       if (existing) {
         existing.qty = Number((existing.qty + 1).toFixed(2));
       } else {
-        cart.push({ ...prod, qty: 1 });
+        cart.push({ id: prod.id, cat: prod.cat, name: prod.name, price: prod.price, unit: prod.unit, qty: 1 });
       }
       renderCart();
     }
 
     function updateQty(id, val) {
-      const item = cart.find(c => c.id === id);
+      const item = cart.find(function(c) { return c.id === id; });
       if (!item) return;
       const num = parseFloat(val);
       if (isNaN(num) || num <= 0) {
-        cart = cart.filter(c => c.id !== id);
+        cart = cart.filter(function(c) { return c.id !== id; });
       } else {
         item.qty = num;
       }
@@ -465,51 +605,40 @@
     function renderCart() {
       const listEl = document.getElementById("cartList");
       if (cart.length === 0) {
-        listEl.innerHTML = `<p style="color:var(--muted);font-size:13px;">Belum ada item dipilih.</p>`;
+        listEl.innerHTML = '<p style="color:var(--muted);font-size:13px;">Belum ada item dipilih.</p>';
         document.getElementById("cartTotal").innerText = "Rp 0";
         return;
       }
       let total = 0;
-      listEl.innerHTML = cart.map(c => {
+      listEl.innerHTML = cart.map(function(c) {
         const sub = Math.round(c.price * c.qty);
         total += sub;
-        return `
-          <div class="cart-row">
-            <div>
-              <div style="font-weight:700;font-size:13px;">${c.name}</div>
-              <div style="font-size:11px;color:var(--muted);">${formatRp(c.price)} / ${c.unit} • Sub: <strong>${formatRp(sub)}</strong></div>
-            </div>
-            <div class="qty-ctrl">
-              <button class="qty-btn" onclick="updateQty(${c.id}, ${c.qty - (c.unit === 'Kg' ? 0.5 : 1)})">-</button>
-              <input class="qty-input" type="number" step="0.1" value="${c.qty}" onchange="updateQty(${c.id}, this.value)" />
-              <button class="qty-btn" onclick="updateQty(${c.id}, ${c.qty + (c.unit === 'Kg' ? 0.5 : 1)})">+</button>
-            </div>
-          </div>
-        `;
+        const step = c.unit === 'Kg' ? 0.5 : 1;
+        return '<div class="cart-row"><div><div style="font-weight:700;font-size:13px;">' + c.name + '</div><div style="font-size:11px;color:var(--muted);">' + formatRp(c.price) + ' / ' + c.unit + ' • Sub: <strong>' + formatRp(sub) + '</strong></div></div><div class="qty-ctrl"><button class="qty-btn" onclick="updateQty(' + c.id + ', ' + (c.qty - step) + ')">-</button><input class="qty-input" type="number" step="0.1" value="' + c.qty + '" onchange="updateQty(' + c.id + ', this.value)" /><button class="qty-btn" onclick="updateQty(' + c.id + ', ' + (c.qty + step) + ')">+</button></div></div>';
       }).join("");
       document.getElementById("cartTotal").innerText = formatRp(total);
     }
 
     function processCheckout() {
       if (cart.length === 0) return alert("Pilih layanan laundry atau menu kafe terlebih dahulu!");
-      const total = cart.reduce((sum, c) => sum + Math.round(c.price * c.qty), 0);
+      const total = cart.reduce(function(sum, c) { return sum + Math.round(c.price * c.qty); }, 0);
       const payMethod = document.getElementById("payMethod").value;
       const cashInput = parseInt(document.getElementById("cashPaid").value, 10);
       const paid = (!isNaN(cashInput) && cashInput > 0) ? cashInput : total;
       const change = Math.max(0, paid - total);
 
-      const hasLaundry = cart.some(c => c.cat === "LAUNDRY");
+      const hasLaundry = cart.some(function(c) { return c.cat === "LAUNDRY"; });
       const order = {
         id: "TRX-" + Date.now().toString().slice(-6),
         date: new Date().toLocaleString("id-ID"),
         customer: document.getElementById("custName").value.trim() || "Pelanggan Umum",
         phone: document.getElementById("custPhone").value.trim(),
-        payMethod,
+        payMethod: payMethod,
         est: document.getElementById("laundryEst").value,
         items: JSON.parse(JSON.stringify(cart)),
-        total,
-        paid,
-        change,
+        total: total,
+        paid: paid,
+        change: change,
         status: hasLaundry ? "PROSES" : "SELESAI"
       };
 
@@ -532,25 +661,20 @@
       document.getElementById("notaStorePhone").innerText = "Telp/WA: " + settings.phone;
       document.getElementById("notaFooterText").innerText = settings.footer;
 
-      document.getElementById("notaMeta").innerHTML = `
-        <strong>No. Nota:</strong> ${order.id}<br/>
-        <strong>Waktu:</strong> ${order.date}<br/>
-        <strong>Pelanggan/Meja:</strong> ${order.customer}<br/>
-        <strong>Estimasi/Tipe:</strong> ${order.est} | <strong>Bayar:</strong> ${order.payMethod}
-      `;
+      document.getElementById("notaMeta").innerHTML =
+        '<strong>No. Nota:</strong> ' + order.id + '<br/>' +
+        '<strong>Waktu:</strong> ' + order.date + '<br/>' +
+        '<strong>Pelanggan/Meja:</strong> ' + order.customer + '<br/>' +
+        '<strong>Estimasi/Tipe:</strong> ' + order.est + ' | <strong>Bayar:</strong> ' + order.payMethod;
 
-      document.getElementById("notaItemsTable").innerHTML = order.items.map(i => `
-        <tr>
-          <td><strong>${i.name}</strong><br/><span style="font-size:11px;color:#64748b;">${i.qty} ${i.unit} x ${formatRp(i.price)}</span></td>
-          <td style="text-align:right;font-weight:700;">${formatRp(Math.round(i.qty * i.price))}</td>
-        </tr>
-      `).join("");
+      document.getElementById("notaItemsTable").innerHTML = order.items.map(function(i) {
+        return '<tr><td><strong>' + i.name + '</strong><br/><span style="font-size:11px;color:#64748b;">' + i.qty + ' ' + i.unit + ' x ' + formatRp(i.price) + '</span></td><td style="text-align:right;font-weight:700;">' + formatRp(Math.round(i.qty * i.price)) + '</td></tr>';
+      }).join("");
 
       document.getElementById("notaGrandTotal").innerText = formatRp(order.total);
-      document.getElementById("notaPayDetail").innerHTML = `
-        <span>Dibayar: <strong>${formatRp(order.paid)}</strong></span>
-        <span>Kembali: <strong>${formatRp(order.change)}</strong></span>
-      `;
+      document.getElementById("notaPayDetail").innerHTML =
+        '<span>Dibayar: <strong>' + formatRp(order.paid) + '</strong></span>' +
+        '<span>Kembali: <strong>' + formatRp(order.change) + '</strong></span>';
 
       const qrisSec = document.getElementById("notaQrisSection");
       const qrisImg = document.getElementById("notaQrisImg");
@@ -578,42 +702,59 @@
       document.getElementById("notaScreen").classList.remove("active");
     }
 
-    function printThermal() {
+    async function printThermal() {
+      if (activeNota && btConn) {
+        const lines = activeNota.items.map(function(i) {
+          return i.name + "\n  " + i.qty + " " + i.unit + " x " + i.price + " = " + Math.round(i.qty * i.price);
+        }).join("\n");
+        const receipt =
+          settings.title.toUpperCase() + "\n" +
+          settings.address + "\n" +
+          "--------------------------------\n" +
+          "No  : " + activeNota.id + "\n" +
+          "Tgl : " + activeNota.date + "\n" +
+          "Plg : " + activeNota.customer + "\n" +
+          "--------------------------------\n" +
+          lines + "\n" +
+          "--------------------------------\n" +
+          "TOTAL   : " + formatRp(activeNota.total) + "\n" +
+          "DIBAYAR : " + formatRp(activeNota.paid) + "\n" +
+          "KEMBALI : " + formatRp(activeNota.change) + "\n" +
+          "--------------------------------\n" +
+          settings.footer + "\n";
+        try {
+          await writeEscPosText(receipt);
+          return;
+        } catch (e) {
+          alert("Gagal print BT: " + e.message);
+        }
+      }
       window.print();
     }
 
     function sendNotaWA() {
       if (!activeNota) return;
-      const lines = activeNota.items.map(i => `- ${i.name} (${i.qty} ${i.unit}): ${formatRp(Math.round(i.qty * i.price))}`).join("\n");
-      const msg = `*NOTA DIGITAL - ${settings.title}*\nNo: ${activeNota.id}\nTanggal: ${activeNota.date}\nPelanggan: ${activeNota.customer}\nEstimasi: ${activeNota.est}\n\n*Rincian:*\n${lines}\n\n*TOTAL: ${formatRp(activeNota.total)}*\nMetode: ${activeNota.payMethod}\nStatus: ${activeNota.status}\n\n${settings.footer}`;
+      const lines = activeNota.items.map(function(i) {
+        return "- " + i.name + " (" + i.qty + " " + i.unit + "): " + formatRp(Math.round(i.qty * i.price));
+      }).join("\n");
+      const msg = "*NOTA DIGITAL - " + settings.title + "*\nNo: " + activeNota.id + "\nTanggal: " + activeNota.date + "\nPelanggan: " + activeNota.customer + "\nEstimasi: " + activeNota.est + "\n\n*Rincian:*\n" + lines + "\n\n*TOTAL: " + formatRp(activeNota.total) + "*\nMetode: " + activeNota.payMethod + "\nStatus: " + activeNota.status + "\n\n" + settings.footer;
       let phone = (activeNota.phone || "").replace(/[^0-9]/g, "");
       if (phone.startsWith("0")) phone = "62" + phone.slice(1);
-      const url = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      const url = phone ? ("https://wa.me/" + phone + "?text=" + encodeURIComponent(msg)) : ("https://wa.me/?text=" + encodeURIComponent(msg));
       window.open(url, "_blank");
     }
 
     function renderOrders() {
       let totalRev = 0;
-      orders.forEach(o => totalRev += o.total);
+      orders.forEach(function(o) { totalRev += o.total; });
       document.getElementById("statCount").innerText = orders.length;
       document.getElementById("statRevenue").innerText = formatRp(totalRev);
 
       document.getElementById("orderHistoryList").innerHTML = orders.length === 0
-        ? `<p style="color:var(--muted);text-align:center;">Belum ada riwayat transaksi.</p>`
-        : orders.map((o, idx) => `
-          <div class="order-item">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-              <strong>${o.id} • ${o.customer}</strong>
-              <span class="status-pill ${o.status === 'SELESAI' ? 'st-selesai' : 'st-proses'}">${o.status}</span>
-            </div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">${o.date} • ${o.payMethod} • ${o.est}</div>
-            <div style="font-weight:800;color:var(--primary-dark);margin-bottom:8px;">${formatRp(o.total)}</div>
-            <div style="display:flex;gap:8px;">
-              <button class="btn btn-outline" style="padding:7px;font-size:12px;margin:0;" onclick="openNotaScreen(orders[${idx}])">🧾 Buka Nota / QRIS</button>
-              ${o.status !== 'SELESAI' ? `<button class="btn btn-success" style="padding:7px;font-size:12px;margin:0;" onclick="markDone(${idx})">✅ Tandai Selesai</button>` : ''}
-            </div>
-          </div>
-        `).join("");
+        ? '<p style="color:var(--muted);text-align:center;">Belum ada riwayat transaksi.</p>'
+        : orders.map(function(o, idx) {
+            return '<div class="order-item"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong>' + o.id + ' • ' + o.customer + '</strong><span class="status-pill ' + (o.status === 'SELESAI' ? 'st-selesai' : 'st-proses') + '">' + o.status + '</span></div><div style="font-size:12px;color:var(--muted);margin-bottom:6px;">' + o.date + ' • ' + o.payMethod + ' • ' + o.est + '</div><div style="font-weight:800;color:var(--primary-dark);margin-bottom:8px;">' + formatRp(o.total) + '</div><div style="display:flex;gap:8px;"><button class="btn btn-outline" style="padding:7px;font-size:12px;margin:0;" onclick="openNotaScreen(orders[' + idx + '])">🧾 Buka Nota / QRIS</button>' + (o.status !== 'SELESAI' ? '<button class="btn btn-success" style="padding:7px;font-size:12px;margin:0;" onclick="markDone(' + idx + ')">✅ Tandai Selesai</button>' : '') + '</div></div>';
+          }).join("");
     }
 
     function markDone(idx) {
@@ -628,7 +769,7 @@
       const price = parseInt(document.getElementById("newPrice").value, 10);
       const unit = document.getElementById("newUnit").value;
       if (!name || isNaN(price)) return alert("Lengkapi nama dan harga!");
-      products.push({ id: Date.now(), cat, name, price, unit });
+      products.push({ id: Date.now(), cat: cat, name: name, price: price, unit: unit });
       localStorage.setItem("lk_products", JSON.stringify(products));
       document.getElementById("newName").value = "";
       document.getElementById("newPrice").value = "";
@@ -637,23 +778,16 @@
     }
 
     function deleteProduct(id) {
-      products = products.filter(p => p.id !== id);
+      products = products.filter(function(p) { return p.id !== id; });
       localStorage.setItem("lk_products", JSON.stringify(products));
       renderCatalog();
       renderManageProducts();
     }
 
     function renderManageProducts() {
-      document.getElementById("manageProductList").innerHTML = products.map(p => `
-        <div class="cart-row">
-          <div>
-            <span class="badge ${p.cat === 'CAFE' ? 'cafe' : 'laundry'}">${p.cat}</span>
-            <strong>${p.name}</strong>
-            <div style="font-size:12px;color:var(--muted);">${formatRp(p.price)} / ${p.unit}</div>
-          </div>
-          <button class="btn btn-danger" style="width:auto;padding:6px 10px;font-size:12px;margin:0;" onclick="deleteProduct(${p.id})">Hapus</button>
-        </div>
-      `).join("");
+      document.getElementById("manageProductList").innerHTML = products.map(function(p) {
+        return '<div class="cart-row"><div><span class="badge ' + (p.cat === 'CAFE' ? 'cafe' : 'laundry') + '">' + p.cat + '</span><strong>' + p.name + '</strong><div style="font-size:12px;color:var(--muted);">' + formatRp(p.price) + ' / ' + p.unit + '</div></div><button class="btn btn-danger" style="width:auto;padding:6px 10px;font-size:12px;margin:0;" onclick="deleteProduct(' + p.id + ')">Hapus</button></div>';
+      }).join("");
     }
 
     applySettings();
