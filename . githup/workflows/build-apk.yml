@@ -26,16 +26,31 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Locate Project Root
+        id: locate
+        run: |
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+          if [ -z "$PKG_PATH" ]; then
+            echo "package.json not found"
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PKG_PATH")
+          echo "PROJ_DIR=$PROJ_DIR"
+          echo "proj_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+
       - name: Install dependencies
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: npm install
 
       - name: Fresh Android platform
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: |
           rm -rf android
           npx cap add android
           npx cap sync android
 
       - name: Configure Bluetooth Permissions in AndroidManifest.xml
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: |
           python3 - << 'EOF'
           path = "android/app/src/main/AndroidManifest.xml"
@@ -54,34 +69,32 @@ jobs:
               f.write(xml)
           EOF
 
-            - name: Apply Custom Laundry & Cafe Icon and App Name
-              run: |
-              ANDROID_RES=$(find . -path "*/android/app/src/main/res" -maxdepth 6 | head -n 1)
-              ICON_SRC=$(find . -name "icon.png" -path "*resources*" | head -n 1)
-              echo "Using ANDROID_RES=$ANDROID_RES and ICON_SRC=$ICON_SRC"
-              rm -f "$ANDROID_RES"/mipmap-anydpi*/ic_launcher.xml \
-                "$ANDROID_RES"/mipmap-anydpi*/ic_launcher_round.xml
-              for dir in "$ANDROID_RES"/mipmap-*; do
-             [ -d "$dir" ] || continue
-             [ -n "$ICON_SRC" ] && cp "$ICON_SRC" "$dir/ic_launcher.png"
-             [ -n "$ICON_SRC" ] && cp "$ICON_SRC" "$dir/ic_launcher_round.png"
-             [ -n "$ICON_SRC" ] && cp "$ICON_SRC" "$dir/ic_launcher_foreground.png"
-             done
-             STRINGS_XML=$(find . -path "*/android/app/src/main/res/values/strings.xml" -maxdepth 8 | head -n 1)
-             if [ -n "$STRINGS_XML" ]; then
-            python3 - << EOF
-            import re
-            path = "$STRINGS_XML"
-            with open(path, "r", encoding="utf-8") as f:
-             xml = f.read()
-            xml = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">POS Laundry &amp; Kafe</string>', xml)
-            xml = re.sub(r'<string name="title_activity_main">.*?</string>', '<string name="title_activity_main">POS Laundry &amp; Kafe</string>', xml)
-            with open(path, "w", encoding="utf-8") as f:
-               f.write(xml)
-                 EOF
-                      fi
+      - name: Apply Custom Laundry & Cafe Icon and App Name
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
+        run: |
+          rm -f android/app/src/main/res/mipmap-anydpi*/ic_launcher.xml \
+                android/app/src/main/res/mipmap-anydpi*/ic_launcher_round.xml
+          if [ -f "resources/icon.png" ]; then
+            for dir in android/app/src/main/res/mipmap-*; do
+              [ -d "$dir" ] || continue
+              cp resources/icon.png "$dir/ic_launcher.png"
+              cp resources/icon.png "$dir/ic_launcher_round.png"
+              cp resources/icon.png "$dir/ic_launcher_foreground.png"
+            done
+          fi
+          python3 - << 'EOF'
+          import re
+          path = "android/app/src/main/res/values/strings.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              xml = f.read()
+          xml = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">POS Laundry &amp; Kafe</string>', xml)
+          xml = re.sub(r'<string name="title_activity_main">.*?</string>', '<string name="title_activity_main">POS Laundry &amp; Kafe</string>', xml)
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(xml)
+          EOF
 
       - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
         run: |
           cd android
           chmod +x gradlew
@@ -93,4 +106,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: POS-Laundry-Kafe-APK
-          path: POS-Laundry-Kafe.apk
+          path: ${{ steps.locate.outputs.proj_dir }}/POS-Laundry-Kafe.apk
